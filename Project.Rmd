@@ -1,0 +1,232 @@
+---
+title: "S670 Project"
+author: "Daksh Yashwardhana"
+date: "2026-04-27"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+# Load required libraries
+library(tidyverse)
+library(lubridate)
+library(hexbin) # Essential for visualizing n > 100k
+
+# 1. Load the Data
+# (Assuming your dataset is named 'sp500_data.csv')
+df <- read_csv("~/Documents/I400 Tableau/archive (1)/all_stocks_5yr.csv")
+
+# 2. Data Engineering & Cleaning
+df_engineered <- df %>%
+  # Parse dates and extract the year for time-based comparisons
+  mutate(date = ymd(date),
+         year = year(date)) %>%
+  # Filter out any data errors (e.g., zero prices) to avoid Inf/NaN values
+  filter(open > 0, volume > 0) %>%
+  mutate(
+    # Metric 1: Intraday Volatility (% of Open Price)
+    pct_volatility = (high - low) / open,
+    
+    # Handle the massive right-skew in absolute volume using log10
+    log_volume = log10(volume),
+    
+    # Metric 2: Directional Daily Return
+    daily_return = (close - open) / open
+  )
+
+# 3. Exploratory Visualizations
+
+# Plot A: Cross-Sectional Relationship (Addressing the core research question)
+# Using hex bins to handle the 600k+ observations cleanly
+plot_a <- df_engineered %>%
+  ggplot(aes(x = log_volume, y = pct_volatility)) +
+  geom_hex(bins = 50) +
+  scale_fill_viridis_c(option = "plasma", name = "Count of Observations") +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    title = "Intraday Volatility vs. Trading Volume",
+    subtitle = "Cross-sectional analysis of S&P 500 equities (2013-2018)",
+    x = "Log10(Daily Volume)",
+    y = "Intraday Volatility (% of Open Price)"
+  ) +
+  theme_minimal()
+
+# Plot B: Volatility over Time (Addressing your macro-level addition)
+plot_b <- df_engineered %>%
+  group_by(year) %>%
+  summarise(
+    avg_volatility = mean(pct_volatility, na.rm = TRUE),
+    median_volatility = median(pct_volatility, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = factor(year), y = avg_volatility)) +
+  geom_col(fill = "steelblue", alpha = 0.85, width = 0.6) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  labs(
+    title = "Average S&P 500 Intraday Volatility by Year",
+    subtitle = "Quantifying shifting market regimes over time",
+    x = "Trading Year",
+    y = "Mean Intraday Volatility"
+  ) +
+  theme_minimal()
+
+# Display the plots
+print(plot_a)
+print(plot_b)
+```
+```{r}
+# Load required libraries
+library(tidyverse)
+library(lubridate)
+
+# 1. Load and Combine the Individual Stock Data
+# We use purrr::map_dfr to read all your specific CSVs and bind them into one master dataframe
+files <- c("~/Documents/I400 Tableau/archive (1)/individual_stocks_5yr/individual_stocks_5yr/AAPL_data.csv", "~/Documents/I400 Tableau/archive (1)/individual_stocks_5yr/individual_stocks_5yr/AAPL_data.csv", "~/Documents/I400 Tableau/archive (1)/individual_stocks_5yr/individual_stocks_5yr/FB_data.csv", 
+          "~/Documents/I400 Tableau/archive (1)/individual_stocks_5yr/individual_stocks_5yr/GOOGL_data.csv", "~/Documents/I400 Tableau/archive (1)/individual_stocks_5yr/individual_stocks_5yr/IBM_data.csv", "~/Documents/I400 Tableau/archive (1)/individual_stocks_5yr/individual_stocks_5yr/NVDA_data.csv")
+
+# Ensure your working directory is set to where these files are located
+df_stocks <- files %>%
+  map_dfr(~read_csv(.x, show_col_types = FALSE))
+
+# 2. Data Engineering: Adding Equity-Specific Baselines
+df_engineered <- df_stocks %>%
+  mutate(date = ymd(date),
+         year = year(date)) %>%
+  filter(open > 0, volume > 0) %>%
+  # Group by stock ticker to calculate equity-specific metrics
+  group_by(Name) %>%
+  arrange(date) %>%
+  mutate(
+    # Core Volatility Metric
+    pct_volatility = (high - low) / open,
+    
+    # Directional Return
+    daily_return = (close - open) / open,
+    
+    # Relative Volume (RVOL): Daily volume / Average volume for this specific stock
+    # Note: In a live trading desk, we'd use a 30-day trailing moving average, 
+    # but the global mean is a perfectly robust proxy for an academic EDA phase.
+    avg_volume = mean(volume, na.rm = TRUE),
+    rvol = volume / avg_volume
+  ) %>%
+  ungroup()
+
+# 3. Exploratory Visualizations
+
+# Plot C: The Baseline Volatility Profile of Each Equity
+# Boxplots are perfect for visualizing how "noisy" a stock is by default
+plot_c <- df_engineered %>%
+  ggplot(aes(x = reorder(Name, pct_volatility, FUN = median), y = pct_volatility, fill = Name)) +
+  geom_boxplot(alpha = 0.7, outlier.alpha = 0.3, outlier.size = 1) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  labs(
+    title = "Baseline Intraday Volatility Profiles by Equity",
+    subtitle = "Comparing median volatility and variance (2013-2018)",
+    x = "Stock Ticker",
+    y = "Intraday Volatility (% of Open Price)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Plot D: Volatility vs. RVOL (Controlling for the Specific Equity)
+# We use facet_wrap to separate the models and add a smoothing line to see the trend
+plot_d <- df_engineered %>%
+  # Filter out extreme extreme outliers for a cleaner trend view (optional but recommended)
+  filter(rvol < 5, pct_volatility < 0.15) %>%
+  ggplot(aes(x = rvol, y = pct_volatility, color = Name)) +
+  geom_point(alpha = 0.15, size = 1) +
+  # Add a non-linear LOESS trend line to capture the underlying relationship
+  geom_smooth(method = "loess", color = "black", se = FALSE, linewidth = 0.8) +
+  facet_wrap(~Name, scales = "free_x") +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  labs(
+    title = "Intraday Volatility vs. Relative Trading Volume (RVOL)",
+    subtitle = "Faceted by Equity. Black line represents the LOESS smoothed trend.",
+    x = "Relative Volume (1.0 = Average Daily Volume)",
+    y = "Intraday Volatility (% of Open)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Display the plots
+print(plot_c)
+print(plot_d)
+```
+```{r}
+# Draft 2.5: Advanced Feature Engineering
+df_advanced <- df_engineered %>%
+  group_by(Name) %>%
+  # Crucial: Ensure data is sorted by time before calculating lags
+  arrange(date) %>%
+  mutate(
+    # Feature 1: Lagged Volatility (Yesterday's volatility)
+    lag_volatility = dplyr::lag(pct_volatility, n = 1),
+    
+    # Feature 2: Day Direction (Asymmetric Volatility)
+    day_direction = if_else(daily_return >= 0, "Up Day", "Down Day"),
+    
+    # Feature 3: Day of the Week Seasonality
+    weekday = wday(date, label = TRUE)
+  ) %>%
+  ungroup() %>%
+  # Drop the NA values created by the lag function (the first day of each stock)
+  filter(!is.na(lag_volatility))
+
+
+# Plot E: The Leverage Effect (Panic vs Greed)
+# Do "Down Days" produce a steeper volatility curve than "Up Days"?
+plot_e <- df_advanced %>%
+  filter(rvol < 5, pct_volatility < 0.15) %>%
+  ggplot(aes(x = rvol, y = pct_volatility, color = day_direction)) +
+  geom_point(alpha = 0.1, size = 1) +
+  # We use linear scales here to keep the visual straightforward and comparable
+  geom_smooth(method = "loess", se = FALSE, linewidth = 1.2) +
+  facet_wrap(~Name, scales = "free_x") +
+  scale_color_manual(values = c("Up Day" = "steelblue", "Down Day" = "firebrick")) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  labs(
+    title = "Asymmetric Volatility: The Leverage Effect",
+    subtitle = "Volatility scales faster on Down Days (Red) vs. Up Days (Blue)",
+    x = "Relative Volume (RVOL)",
+    y = "Intraday Volatility (% of Open)",
+    color = "Daily Direction"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(plot_e)
+```
+
+```{r}
+# Ensure broom is loaded for clean outputs (install.packages("broom") if needed)
+library(broom)
+
+# --- MODEL 1: Baseline Polynomial & Fixed Effects ---
+mod_base <- lm(pct_volatility ~ rvol + I(rvol^2) + Name, 
+               data = df_advanced)
+
+# --- MODEL 2: Adding Market Microstructure ---
+mod_micro <- lm(pct_volatility ~ rvol + I(rvol^2) + lag_volatility + weekday + Name, 
+                data = df_advanced)
+
+# --- MODEL 3: The Interaction Model (Proving the Leverage Effect) ---
+# The asterisk (*) in R automatically creates both the main effects and the interaction term
+mod_interaction <- lm(pct_volatility ~ rvol * day_direction + I(rvol^2) + lag_volatility + weekday + Name, 
+                      data = df_advanced)
+
+# --- Compare the Models ---
+# The ANOVA test will prove if each successive model is a statistically 
+# significant improvement over the previous one.
+cat("\n--- ANOVA: Model Comparison ---\n")
+print(anova(mod_base, mod_micro, mod_interaction))
+
+# --- Extract the Final Results ---
+cat("\n--- Final Interaction Model Summary ---\n")
+print(summary(mod_interaction))
+```
+
